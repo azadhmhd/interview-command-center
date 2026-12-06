@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { JobLead, Prisma } from '@prisma/client';
 import { ATS_MIN, atsScore } from '../autoapply/matching';
 import { AutoApplyService } from '../autoapply/autoapply.service';
+import { removeFile } from '../common/storage';
+import { readSettings } from '../common/workspace-settings';
 import { PrismaService } from '../prisma.service';
 import { createResumeDocument } from '../profile/profile';
 import { TasksService } from '../tasks/tasks.service';
@@ -53,8 +55,36 @@ export class ResumeJobs {
       if (['SUBMITTED', 'APPLYING'].includes(lead.status)) leadNote = `Not attached: this job is already ${lead.status.toLowerCase()}`;
       else await this.autoApply.prepareKit(await this.prisma.jobLead.update({ where: { id: lead.id }, data: { resumeId: resume.id } }), userId);
     }
+    await this.pruneTailored(d.workspaceId).catch((e) => this.log.warn(`prune tailored CVs: ${(e as Error).message}`));
     const { storagePath: _, extractedText: __, ...rest } = resume;
     return { resume: rest, pages, leadNote };
+  }
+
+  /** Rolling window: keeps the newest N job-tailored copies (workspace setting) and deletes older ones with their PDFs. */
+  async pruneTailored(workspaceId: string) {
+    const ws = await this.prisma.workspace.findUnique({ where: { id: workspaceId }, select: { settings: true } });
+    const old = await this.prisma.resumeDraft.findMany({
+      where: { workspaceId, sourceDraftId: { not: null }, OR: [{ jobLeadId: { not: null } }, { applicationId: { not: null } }] },
+      orderBy: { createdAt: 'desc' }, skip: readSettings(ws?.settings).maxTailoredCvs, select: { id: true, publishedResumeId: true },
+    });
+    if (!old.length) return 0;
+    await this.prisma.resumeDraft.deleteMany({ where: { id: { in: old.map((d) => d.id) } } });
+    // their tailoring tasks have nothing left to work on
+    await this.prisma.agentTask.updateMany({
+      where: { idempotencyKey: { in: old.map((d) => `resume_tailoring:${d.id}`) }, state: { in: ['scheduled', 'queued', 'ready_for_agent', 'retry_wait'] } },
+      data: { state: 'cancelled', cancelledAt: new Date() },
+    });
+    // keep a PDF your tracker records as sent, or that a job still waiting to be applied will upload
+    const docs = await this.prisma.resumeDocument.findMany({
+      where: {
+        id: { in: old.flatMap((d) => d.publishedResumeId ?? []) }, isDefault: false, applications: { none: {} }, drafts: { none: {} },
+        jobLeads: { none: { status: { in: ['READY_FOR_REVIEW', 'APPROVED', 'APPLYING', 'NEEDS_ATTENTION'] } } },
+      },
+      select: { id: true, storagePath: true },
+    });
+    await this.prisma.resumeDocument.deleteMany({ where: { id: { in: docs.map((d) => d.id) } } });
+    for (const d of docs) await removeFile(d.storagePath).catch(() => undefined);
+    return old.length;
   }
 
   /** Worker tick: approved jobs get their ATS check; jobs being tailored move on when their tailoring task ends. */
@@ -82,9 +112,9 @@ export class ResumeJobs {
     if (!lead.description?.trim()) return this.ready(lead, a.score, a.missing, `${why}; no job description to tailor to, applying with your current CV`);
     const master = await this.prisma.resumeDraft.findFirst({ where: { workspaceId: lead.workspaceId, applicationId: null, jobLeadId: null }, orderBy: { updatedAt: 'desc' } });
     if (!master) return this.ready(lead, a.score, a.missing, `${why}; no resume in the builder to tailor (create one in Resumes), applying with your current CV`);
-    const draft = await this.prisma.resumeDraft.create({
-      data: { workspaceId: lead.workspaceId, title: `${lead.company} – ${lead.title}`.slice(0, 120), content: master.content as Prisma.InputJsonValue, design: master.design as Prisma.InputJsonValue, sourceDraftId: master.id, jobLeadId: lead.id },
-    });
+    // reuse this job's copy: a tick that failed after creating it (task routing down) must not make another every tick
+    const draft = (await this.prisma.resumeDraft.findFirst({ where: { jobLeadId: lead.id, sourceDraftId: { not: null } }, orderBy: { createdAt: 'desc' } }))
+      ?? await this.prisma.resumeDraft.create({ data: { workspaceId: lead.workspaceId, title: `${lead.company} – ${lead.title}`.slice(0, 120), content: master.content as Prisma.InputJsonValue, design: master.design as Prisma.InputJsonValue, sourceDraftId: master.id, jobLeadId: lead.id } });
     await this.tasks.create({ workspaceId: lead.workspaceId }, { type: 'resume_tailoring', title: `Tailor resume for ${draft.title}`, idempotencyKey: `resume_tailoring:${draft.id}`, input: { draftId: draft.id }, priority: 4 });
     await this.prisma.jobLead.update({ where: { id: lead.id }, data: { atsStage: 'tailoring', atsScore: a.score, atsMissing: a.missing, statusReason: `${why}: tailoring a CV for this job before applying` } });
   }

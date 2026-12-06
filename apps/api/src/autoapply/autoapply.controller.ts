@@ -26,12 +26,13 @@ const configSchema = z.object({
   allowAiFreeText: z.boolean().optional(),
   discoveryHours: z.number().int().min(1).max(168).optional(),
 });
-const sourceSchema = z.object({
-  type: z.enum(['GREENHOUSE', 'LEVER', 'ASHBY', 'SMARTRECRUITERS', 'WORKABLE']),
+const sourceBase = z.object({
+  type: z.enum(['GREENHOUSE', 'LEVER', 'ASHBY', 'SMARTRECRUITERS', 'WORKABLE', 'CAREERS_PAGE']),
   name: z.string().min(1).max(120),
-  config: z.object({ board: z.string().min(1).max(100), company: z.string().max(200).optional(), baseUrl: z.string().url().optional() }),
+  config: z.object({ board: z.string().min(1).max(500), company: z.string().max(200).optional(), baseUrl: z.string().url().optional() }),
   enabled: z.boolean().default(true),
 });
+const sourceSchema = sourceBase.refine((s) => s.type !== 'CAREERS_PAGE' || !s.config || /^https?:\/\/[^\s]+$/.test(s.config.board), { message: 'Paste the full careers page URL (https://…)', path: ['config', 'board'] });
 const providerSchema = z.object({
   /** '' removes the key; omitted keeps it */
   apiKey: z.string().max(500).optional(),
@@ -42,7 +43,7 @@ const providerSchema = z.object({
 });
 /** under the web proxy's 30 s timeout (env override for tests) */
 const RUN_WAIT_MS = Number(process.env.AUTOAPPLY_RUN_WAIT_MS ?? 20_000);
-const BOARD_TYPES = ['GREENHOUSE', 'LEVER', 'ASHBY', 'SMARTRECRUITERS', 'WORKABLE'] as JobSourceType[];
+const BOARD_TYPES = ['GREENHOUSE', 'LEVER', 'ASHBY', 'SMARTRECRUITERS', 'WORKABLE', 'CAREERS_PAGE'] as JobSourceType[];
 
 /** Never send provider API keys to the browser. */
 function redact<T extends JobSource>(s: T) {
@@ -163,8 +164,8 @@ export class AutoApplyController {
     }
   }
 
-  @Patch('sources/:id') @ApiZod(sourceSchema.partial())
-  async updateSource(@CurrentCtx() ctx: Ctx, @Param('id') id: string, @Body(zp(sourceSchema.partial())) body: Partial<z.infer<typeof sourceSchema>>) {
+  @Patch('sources/:id') @ApiZod(sourceBase.partial())
+  async updateSource(@CurrentCtx() ctx: Ctx, @Param('id') id: string, @Body(zp(sourceBase.partial())) body: Partial<z.infer<typeof sourceBase>>) {
     // provider rows keep their (encrypted) config; only enabled/name may change through here
     const boardOnly = body.config || body.type ? { type: { in: BOARD_TYPES } } : {};
     const r = await this.prisma.jobSource.updateMany({ where: { id, workspaceId: ctx.workspaceId, ...boardOnly }, data: { ...body, type: body.type as JobSourceType | undefined, config: body.config } });

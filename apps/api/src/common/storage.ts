@@ -1,5 +1,5 @@
 import {
-  CreateBucketCommand, DeleteObjectsCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
+  CreateBucketCommand, DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client,
 } from '@aws-sdk/client-s3';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -48,6 +48,13 @@ export async function getFile(stored: string): Promise<Buffer | null> {
     if ((e as { name?: string; code?: string }).name === 'NoSuchKey' || (e as { code?: string }).code === 'ENOENT') return null;
     throw e;
   }
+}
+
+export async function removeFile(stored: string) {
+  const key = storageKey(stored);
+  if (!key) return;
+  if (s3) await s3.send(new DeleteObjectCommand({ Bucket, Key: key }));
+  else await rm(uploadPath(key)!, { force: true });
 }
 
 /** Deletes every stored file of a workspace (account deletion). Local copies are removed too, if any are left. */

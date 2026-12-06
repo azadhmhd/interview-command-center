@@ -15,6 +15,7 @@ const TYPES = [
   { value: 'ASHBY', label: 'Ashby', hint: 'board from jobs.ashbyhq.com/<board>' },
   { value: 'SMARTRECRUITERS', label: 'SmartRecruiters', hint: 'company id from jobs.smartrecruiters.com/<Company>' },
   { value: 'WORKABLE', label: 'Workable', hint: 'account from apply.workable.com/<account>' },
+  { value: 'CAREERS_PAGE', label: 'Company careers page', hint: 'full URL of the page listing the jobs, e.g. https://www.laine.ai/careers/' },
 ];
 const SEARCH = ['GOOGLE_JOBS', 'JOOBLE'];
 

@@ -14,8 +14,8 @@ import { PrismaService } from '../prisma.service';
 import { TasksService } from '../tasks/tasks.service';
 import { ApplyKit, buildKit, KitAnswer, standardQuestionsFor, standingAnswersSchema, StandingAnswers } from './kit';
 import { CandidateFacts, scoreJob, selectResume } from './matching';
-import { buildQueries, SEARCH, SearchHit } from './search';
-import { ADAPTERS, fetchQuestions, NormalizedJob, parseAlertEmail, SourceError } from './sources';
+import { buildQueries, onBlockedSite, SEARCH, SearchHit, searchCompanySites, skipReason } from './search';
+import { ADAPTERS, classifyUrl, fetchQuestions, NormalizedJob, parseAlertEmail, SourceError } from './sources';
 import { AUTOMATABLE_ATS, canMove, preferencesSchema, RESCORABLE } from './state';
 
 type Owner = Pick<Ctx, 'workspaceId'> & { userId?: string };
@@ -32,6 +32,8 @@ const ATTEMPT_LEASE_MS = 15 * 60_000;
 const MAX_APPLY_ATTEMPTS = 3;
 const CONFIRM_TEXT = /\b(thank(s| you)|application (has been |was )?(received|submitted|sent)|we('ve| have) received|successfully (submitted|applied)|submission (received|complete))\b/i;
 const CONFIRM_URL = /(confirm|thank|success|submitted|applied)/i;
+/** runner notes saying the job can no longer be applied to (LinkedIn "Not currently accepting applications", Workable "not available anymore") */
+export const CLOSED_TEXT = /\b(posting (is )?closed|not (currently )?accepting applications|no longer (accepting|available|open)|not available anymore|(job|position|posting|vacancy|role) (is |has )?(been )?(closed|expired|filled|removed)|this job has expired)\b/i;
 /** attempts that submitted, or clicked Submit and were not explicitly cleared by the user */
 const CLICKED = { OR: [{ status: 'SUBMITTED' as const }, { submitClickedAt: { not: null }, status: { not: 'CANCELLED' as const } }] };
 
@@ -100,8 +102,9 @@ export class AutoApplyService {
       const adapter = ADAPTERS[source.type];
       if (!adapter && !isProvider(source.type)) throw new SourceError(`${source.type} sources are import-only`, false);
       const jobs: (NormalizedJob & Partial<SearchHit>)[] = adapter ? await adapter(source.config as unknown as { board: string; company?: string; baseUrl?: string }) : await this.search(source);
+      const { preferences } = await this.config(source.workspaceId);
       let created = 0;
-      for (const job of jobs) {
+      for (const job of jobs.filter((j) => !skipReason(j, preferences))) {
         try {
           if ((await this.ingest({ workspaceId: source.workspaceId }, job, job.viaLabel ?? source.name, source.type, source.id)).created) created++;
         } catch (e) {
@@ -136,10 +139,23 @@ export class AutoApplyService {
       if (used >= budget) break;
       used++; // counted before the call: providers bill failed searches too
       try {
-        out.push(...(await SEARCH[type]({ apiKey, baseUrl: c.baseUrl }, q, cfg.preferences.sites)));
+        out.push(...(await SEARCH[type]({ apiKey, baseUrl: c.baseUrl }, q, cfg.preferences.sites, cfg.preferences.blockedDomains)));
       } catch (e) {
         failure = e as Error;
         if (e instanceof SourceError && !e.retryable) break; // bad key: stop spending
+      }
+    }
+    // Google only: postings that live on a company's own website and nowhere else
+    if (type === 'GOOGLE_JOBS' && cfg.preferences.sites.includes('company') && !(failure instanceof SourceError && !failure.retryable)) {
+      for (const q of queries.slice(0, cfg.preferences.companySiteQueries)) {
+        if (used >= budget) break;
+        used++;
+        try {
+          out.push(...(await searchCompanySites({ apiKey, baseUrl: c.baseUrl }, q, cfg.preferences)));
+        } catch (e) {
+          failure = e as Error;
+          if (e instanceof SourceError && !e.retryable) break;
+        }
       }
     }
     // re-read so a key change made during the run is not overwritten
@@ -203,13 +219,14 @@ export class AutoApplyService {
     ]);
     const m = scoreJob(lead, cfg.preferences, facts);
     const cv = selectResume(lead, resumes);
-    const shortlisted = !m.blockers.length && m.score >= cfg.minShortlistScore;
+    const skip = skipReason(lead, cfg.preferences);
+    const shortlisted = !skip && !m.blockers.length && m.score >= cfg.minShortlistScore;
     let updated = await this.prisma.jobLead.update({
       where: { id: lead.id },
       data: {
         fitScore: m.score, fitBreakdown: { ...m.breakdown, matchedSkills: m.matchedSkills, missingSkills: m.missingSkills, resumeReason: cv.reason } as unknown as Prisma.InputJsonValue,
         fitExplanation: m.explanation, blockers: m.blockers, resumeId: lead.resumeId ?? cv.resumeId ?? null,
-        status: shortlisted ? 'SHORTLISTED' : 'EVALUATED', statusReason: shortlisted ? null : m.blockers[0] ?? `Score ${m.score} below your shortlist threshold (${cfg.minShortlistScore})`,
+        status: skip ? 'SKIPPED' : shortlisted ? 'SHORTLISTED' : 'EVALUATED', statusReason: skip ?? (shortlisted ? null : m.blockers[0] ?? `Score ${m.score} below your shortlist threshold (${cfg.minShortlistScore})`),
       },
     });
     if (shortlisted) {
@@ -232,7 +249,7 @@ export class AutoApplyService {
       lead.resumeId ? this.prisma.resumeDocument.findUnique({ where: { id: lead.resumeId } }) : null,
     ]);
     let questions = null;
-    try { questions = await fetchQuestions(lead.atsType, lead.atsMeta as Record<string, string> | null); } catch (e) { this.log.warn(`questions unavailable for ${lead.id}: ${(e as Error).message}`); }
+    try { questions = await fetchQuestions(lead.atsType, (lead.atsMeta as Record<string, string> | null) ?? classifyUrl(lead.applyUrl ?? '').atsMeta); } catch (e) { this.log.warn(`questions unavailable for ${lead.id}: ${(e as Error).message}`); }
     const prev = lead.applyKit as unknown as (ApplyKit & { aiAnswers?: Record<string, string>; userAnswers?: Record<string, string>; aiCoverNote?: string }) | null;
     const userAnswers = { ...(prev?.userAnswers ?? {}), ...(edits?.answers ?? {}) };
     const kit = buildKit({
@@ -453,8 +470,15 @@ export class AutoApplyService {
     const { screenshotBase64: _, ...evidence } = body.evidence ?? {};
     // the runner says Submit was never clicked (claude engine: intent is recorded before it starts): not a possible submission
     const neverClicked = body.submitClicked === false && status !== 'SUBMITTED' && a.status === 'SUBMIT_CLICKED';
-    const retry = status === 'FAILED' && a.attemptNo < MAX_APPLY_ATTEMPTS;
-    const leadStatus: JobLeadStatus = status === 'SUBMITTED' ? 'SUBMITTED' : retry ? 'APPROVED' : 'NEEDS_ATTENTION';
+    // the apply link forwarded to a blocked board (paywall etc.) and nothing was sent: skip the job instead of asking you
+    const { blockedDomains } = (await this.config(a.workspaceId)).preferences;
+    // ponytail: name match on the runner's notes ("JobLeads shows a paywall") as a fallback when it reports no URL
+    const onBlocked = onBlockedSite(evidence.confirmationUrl, blockedDomains)
+      || blockedDomains.some((d) => { const name = d.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').split('.')[0].replace(/[^a-z0-9-]/g, ''); return name.length >= 4 && new RegExp(`\\b${name}\\b`, 'i').test(reason ?? ''); });
+    const closed = CLOSED_TEXT.test(reason ?? '');
+    const skip = status !== 'SUBMITTED' && (onBlocked || closed) && (a.status !== 'SUBMIT_CLICKED' || neverClicked);
+    const retry = !skip && status === 'FAILED' && a.attemptNo < MAX_APPLY_ATTEMPTS;
+    const leadStatus: JobLeadStatus = status === 'SUBMITTED' ? 'SUBMITTED' : skip ? 'SKIPPED' : retry ? 'APPROVED' : 'NEEDS_ATTENTION';
     await this.prisma.$transaction([
       this.prisma.applyAttempt.update({
         where: { id },
@@ -462,7 +486,7 @@ export class AutoApplyService {
       }),
       this.prisma.jobLead.update({
         where: { id: a.leadId },
-        data: { status: leadStatus, statusReason: status === 'SUBMITTED' ? `Submitted (${a.method.toLowerCase()})` : retry ? `Retrying: ${reason ?? 'runner failed'}` : status === 'BLOCKED' ? `Blocked: ${reason ?? 'needs a human'}` : reason ?? 'Needs attention' },
+        data: { status: leadStatus, statusReason: status === 'SUBMITTED' ? `Submitted (${a.method.toLowerCase()})` : skip ? (closed ? `Skipped, posting closed: ${reason}` : `Skipped, blocked job board: ${reason ?? 'apply link went to a blocked site'}`) : retry ? `Retrying: ${reason ?? 'runner failed'}` : status === 'BLOCKED' ? `Blocked: ${reason ?? 'needs a human'}` : reason ?? 'Needs attention' },
       }),
     ]);
     await this.audit.record(ctx, `autoapply.attempt.${status.toLowerCase()}`, { type: 'job_lead', id: a.leadId }, { attemptId: id, method: a.method });

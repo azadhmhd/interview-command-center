@@ -6,7 +6,7 @@ import { Badge, Button, Card, CardHeader, ErrorBox, Field, Input, Loading, PageH
 import { api, refresh, useApi } from '@/lib/api';
 import { fmtDate, relTime } from '@/lib/utils';
 
-interface Prefs { titles: string[]; locations: string[]; keywords: string[]; excludeKeywords: string[]; languages: string[]; minSalary?: number; salaryCurrency?: string; salaryPeriod?: 'year' | 'month'; remoteOk: boolean; maxAgeDays: number; searchLocations: string[]; searchCountry: string; sites: string[]; maxSearchQueries: number }
+interface Prefs { titles: string[]; locations: string[]; keywords: string[]; excludeKeywords: string[]; languages: string[]; minSalary?: number; salaryCurrency?: string; salaryPeriod?: 'year' | 'month'; remoteOk: boolean; maxAgeDays: number; blockedDomains: string[]; searchLocations: string[]; searchCountry: string; sites: string[]; maxSearchQueries: number; companySiteQueries: number }
 interface Standing {
   fullName?: string; email?: string; phone?: string; linkedinUrl?: string; githubUrl?: string; websiteUrl?: string; currentLocation?: string; noticePeriod?: string;
   salaryExpectation?: string; workAuthorization?: string; requiresSponsorship?: 'yes' | 'no'; willingToRelocate?: 'yes' | 'no'; educationLevel?: string; languages?: string; employmentStatus?: string; demographics: 'decline' | 'ask_me';
@@ -63,7 +63,7 @@ export default function AutoApplySettings() {
   const [s, setS] = useState<Standing | null>(null);
   const [g, setG] = useState({ autoSubmit: false, minShortlistScore: 60, minAutoApplyScore: 75, dailyApplyCap: 10, allowAiFreeText: true, discoveryHours: 12 });
   const [newToken, setNewToken] = useState('');
-  const fillPrefs = (x: Prefs) => setP({ titles: x.titles.join(', '), locations: x.locations.join(', '), keywords: x.keywords.join(', '), excludeKeywords: x.excludeKeywords.join(', '), languages: x.languages.join(', '), minSalary: x.minSalary ? String(x.minSalary) : '', salaryCurrency: x.salaryCurrency ?? '', salaryPeriod: x.salaryPeriod ?? 'month', remoteOk: x.remoteOk, maxAgeDays: String(x.maxAgeDays), searchLocations: x.searchLocations.join(', '), searchCountry: x.searchCountry, sites: x.sites.join(','), maxSearchQueries: String(x.maxSearchQueries) });
+  const fillPrefs = (x: Prefs) => setP({ titles: x.titles.join(', '), locations: x.locations.join(', '), keywords: x.keywords.join(', '), excludeKeywords: x.excludeKeywords.join(', '), languages: x.languages.join(', '), minSalary: x.minSalary ? String(x.minSalary) : '', salaryCurrency: x.salaryCurrency ?? '', salaryPeriod: x.salaryPeriod ?? 'month', remoteOk: x.remoteOk, maxAgeDays: String(x.maxAgeDays), blockedDomains: (x.blockedDomains ?? []).join(', '), searchLocations: x.searchLocations.join(', '), searchCountry: x.searchCountry, sites: x.sites.join(','), maxSearchQueries: String(x.maxSearchQueries), companySiteQueries: String(x.companySiteQueries ?? 2) });
   useEffect(() => {
     if (!data) return;
     fillPrefs(data.preferences);
@@ -76,8 +76,8 @@ export default function AutoApplySettings() {
   const save = async () => {
     const preferences = {
       titles: list(String(p.titles)), locations: list(String(p.locations)), keywords: list(String(p.keywords)), excludeKeywords: list(String(p.excludeKeywords)), languages: list(String(p.languages)),
-      remoteOk: !!p.remoteOk, maxAgeDays: Number(p.maxAgeDays) || 45,
-      searchLocations: list(String(p.searchLocations)), searchCountry: String(p.searchCountry || 'ae').toLowerCase(), sites: list(String(p.sites)), maxSearchQueries: Number(p.maxSearchQueries) || 6, ...(p.minSalary ? { minSalary: Number(p.minSalary), salaryCurrency: String(p.salaryCurrency).toUpperCase(), salaryPeriod: p.salaryPeriod } : {}),
+      remoteOk: !!p.remoteOk, maxAgeDays: Number(p.maxAgeDays) || 45, blockedDomains: list(String(p.blockedDomains ?? '')),
+      searchLocations: list(String(p.searchLocations)), searchCountry: String(p.searchCountry || 'ae').toLowerCase(), sites: list(String(p.sites)), maxSearchQueries: Number(p.maxSearchQueries) || 6, companySiteQueries: Number(p.companySiteQueries ?? 2), ...(p.minSalary ? { minSalary: Number(p.minSalary), salaryCurrency: String(p.salaryCurrency).toUpperCase(), salaryPeriod: p.salaryPeriod } : {}),
     };
     const standingAnswers = { ...clean(s), custom: s.custom.filter((c) => c.match.trim() && c.answer.trim()) };
     const r = await run('save', () => api<{ rescored: number }>('/autoapply/config', { method: 'PUT', body: { preferences, standingAnswers, ...g } }));
@@ -121,6 +121,7 @@ export default function AutoApplySettings() {
             <Field label="Per"><Select value={String(p.salaryPeriod ?? 'month')} onChange={(e) => setP({ ...p, salaryPeriod: e.target.value })}><option value="month">month</option><option value="year">year</option></Select></Field>
           </div>
           <Field label="Ignore jobs older than (days)"><Input type="number" min={1} value={String(p.maxAgeDays ?? '45')} onChange={(e) => setP({ ...p, maxAgeDays: e.target.value })} /></Field>
+          <Field label="Never apply via these sites" hint="Domains, comma separated. Their links are dropped; a job whose apply link lands there is skipped."><Input value={String(p.blockedDomains ?? '')} onChange={(e) => setP({ ...p, blockedDomains: e.target.value })} placeholder="jobleads.com" /></Field>
           <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={!!p.remoteOk} onChange={(e) => setP({ ...p, remoteOk: e.target.checked })} />Remote roles are fine</label>
         </div>
       </Card>
@@ -128,10 +129,11 @@ export default function AutoApplySettings() {
       <Card>
         <CardHeader title={<span className="flex items-center gap-2"><Globe className="h-4 w-4" />Where to search</span>} description="Jobs are found by your target titles × search locations, then scored and queued automatically. No company or URL needed." />
         <div className="space-y-4 p-4">
-          <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
+          <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr_1fr]">
             <Field label="Search in" hint="One search per title per place"><Input value={String(p.searchLocations ?? '')} onChange={(e) => setP({ ...p, searchLocations: e.target.value })} placeholder="Dubai, Abu Dhabi" /></Field>
             <Field label="Country code" hint="ae, sa, gb, us…"><Input maxLength={2} value={String(p.searchCountry ?? 'ae')} onChange={(e) => setP({ ...p, searchCountry: e.target.value })} /></Field>
             <Field label="Max searches per run" hint="titles × places, capped"><Input type="number" min={1} max={30} value={String(p.maxSearchQueries ?? '6')} onChange={(e) => setP({ ...p, maxSearchQueries: e.target.value })} /></Field>
+            <Field label="Company-website searches per run" hint="Jobs only on company sites; 0 = off"><Input type="number" min={0} max={10} value={String(p.companySiteQueries ?? '2')} onChange={(e) => setP({ ...p, companySiteQueries: e.target.value })} /></Field>
           </div>
           <div>
             <p className="mb-1.5 text-xs font-medium text-muted">Apply through these sites (the best allowed link is picked per job: a supported company form first, then the careers page, then job boards)</p>

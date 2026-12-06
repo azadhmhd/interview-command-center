@@ -5,6 +5,7 @@
  * auto-submit) only when every required field has a verified answer.
  */
 import { z } from 'zod';
+import { parseSalary } from './search';
 import type { AtsQuestion } from './sources';
 
 export const standingAnswersSchema = z.object({
@@ -59,6 +60,8 @@ export interface ApplyKit {
   complete: boolean;
   /** open-ended questions an AI draft may fill (only when allowAiFreeText) */
   aiDraftKeys: string[];
+  /** saved facts the runner may use for questions the form asks live (LinkedIn / Bayt Easy Apply screeners) */
+  facts: Record<string, string>;
 }
 
 /** Standard fields used when the ATS doesn't publish its questions (Lever, Ashby, manual URLs …). */
@@ -139,6 +142,28 @@ function pickOption(answer: string, options?: string[], multi = false) {
   return hit ? { value: hit, ok: true } : { value: '', ok: false };
 }
 
+/** Saved salary in the period the question asks for ("AED 20000 per month" → "AED 240000 per year"); number fields get the bare amount. */
+export function salaryFor(saved: string, label: string, type: string): string {
+  const s = parseSalary(saved);
+  if (s.salaryMin == null || s.salaryMax == null) return saved;
+  const asked = /\b(annual(ly)?|yearly|per (year|annum)|a year|p\.a\.)/i.test(label) ? 'year' : /\b(monthly|per month|a month)\b/i.test(label) ? 'month' : undefined;
+  const f = asked && (s.salaryPeriod === 'month' || s.salaryPeriod === 'year') && asked !== s.salaryPeriod ? (asked === 'year' ? 12 : 1 / 12) : 1;
+  const [lo, hi] = [s.salaryMin, s.salaryMax].map((x) => Math.round(x * f));
+  if (type === 'number') return String(lo);
+  if (f === 1) return saved;
+  return `${s.salaryCurrency ? `${s.salaryCurrency} ` : ''}${lo === hi ? lo : `${lo} - ${hi}`} per ${asked}`;
+}
+
+const PLACE_ALIAS: [RegExp, string][] = [[/\bu\.?a\.?e\.?(?![a-z])/g, 'united arab emirates'], [/\bksa\b/g, 'saudi arabia'], [/\bu\.?k\.?(?![a-z])/g, 'united kingdom']];
+const placeText = (s: string) => PLACE_ALIAS.reduce((t, [re, to]) => t.replace(re, to), s.toLowerCase());
+
+/** "Are you currently based in the UAE?" → Yes when your saved location is there; anything else is left to you. */
+export function basedIn(label: string, current?: string | null): string | undefined {
+  const m = label.match(/\b(?:based|located|living|residing|reside|live)\s+in\s+(?:the\s+)?([a-z][a-z .,'()-]{1,40}?)\s*\??\s*$/i);
+  if (!m || !current) return undefined;
+  return placeText(current).includes(placeText(m[1]).replace(/[().]/g, '').trim()) ? 'Yes' : undefined;
+}
+
 export function educationFrom(cv = ''): string | undefined {
   // only the Education section ("Scrum Master" elsewhere is not a degree); abbreviations as written on degrees, so the
   // words "be" and "ms" never count
@@ -178,14 +203,20 @@ export function buildKit(input: KitInput): ApplyKit {
     else if (/e-?mail/.test(L)) set(s.email ?? input.account.email, s.email ? 'standing' : 'profile');
     else if (/phone|mobile/.test(L)) set(s.phone, 'standing');
     else if (/linkedin/.test(L)) set(s.linkedinUrl, 'standing');
+    else if (/^headline\b/.test(L)) set(input.profile.headline, 'profile');
     else if (/github/.test(L)) set(s.githubUrl, 'standing');
     else if (/website|portfolio|personal site/.test(L)) set(s.websiteUrl ?? s.githubUrl, 'standing');
     else if (/notice period|start date|available to start|earliest start/.test(L)) set(s.noticePeriod ?? (input.profile.noticePeriodDays != null ? `${input.profile.noticePeriodDays} days` : undefined), s.noticePeriod ? 'standing' : 'profile');
-    else if (/salary|compensation|pay expectation|expected (ctc|package)/.test(L)) set(s.salaryExpectation, 'standing');
+    else if (/salary|compensation|pay expectation|expected (ctc|package)/.test(L)) {
+      const v = s.salaryExpectation && salaryFor(s.salaryExpectation, label, q.type);
+      set(v, 'standing');
+      if (v && v !== s.salaryExpectation) note = `From your saved salary "${s.salaryExpectation}"`;
+    }
     else if (/sponsor/.test(L)) set(s.requiresSponsorship === undefined ? undefined : s.requiresSponsorship === 'yes' ? 'Yes' : 'No', 'standing');
     else if (/authori[sz]ed|right to work|work permit|visa status|eligible to work/.test(L)) set(s.workAuthorization, 'standing');
+    else if (basedIn(label, s.currentLocation ?? input.profile.location)) set('Yes', s.currentLocation ? 'standing' : 'profile');
     else if (/relocat/.test(L)) set(s.willingToRelocate === undefined ? undefined : s.willingToRelocate === 'yes' ? 'Yes' : 'No', 'standing');
-    else if (/(current )?(city|location)|where are you based|where do you (currently )?(live|reside)|country of residence|place of residence/.test(L) && !SENSITIVE.test(label)) set(s.currentLocation ?? input.profile.location, s.currentLocation ? 'standing' : 'profile');
+    else if (/(current )?(city|location)|where are you based|where do you (currently )?(live|reside)|country of residence|place of residence|^address\b/.test(L) && !SENSITIVE.test(label)) set(s.currentLocation ?? input.profile.location, s.currentLocation ? 'standing' : 'profile');
     else if (/(employed|worked) (at|for|with)\b.*\b(before|previously)|previously (been )?(employed|worked)/.test(L)) {
       // "Have you ever been employed at Binance before?": No, unless the company appears in your CV (then you decide)
       if (input.resumeText && !new RegExp(`\\b${input.company.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(input.resumeText)) { set('No', 'profile'); note = `${input.company} is not in your CV`; }
@@ -231,7 +262,13 @@ export function buildKit(input: KitInput): ApplyKit {
   }
 
   const missingRequired = answers.filter((a) => a.required && (!a.answer || a.needsReview)).map((a) => a.label);
-  return { coverNote: input.aiCoverNote ?? coverNote(input), answers, missingRequired, complete: missingRequired.length === 0 && aiDraftKeys.every((k) => !answers.find((a) => a.key === k)?.required), aiDraftKeys };
+  const facts = Object.fromEntries(Object.entries({
+    'Current location': s.currentLocation ?? input.profile.location, 'Total years of experience': input.profile.yearsExperience?.toString(),
+    'Notice period': s.noticePeriod ?? (input.profile.noticePeriodDays != null ? `${input.profile.noticePeriodDays} days` : undefined), 'Salary expectation': s.salaryExpectation,
+    'Work authorization': s.workAuthorization, 'Needs visa sponsorship': s.requiresSponsorship, 'Willing to relocate': s.willingToRelocate, Languages: s.languages,
+    'Highest education': s.educationLevel ?? educationFrom(input.resumeText), 'Employment status': s.employmentStatus ?? employedFrom(input.resumeText),
+  }).filter((e): e is [string, string] => !!e[1]));
+  return { coverNote: input.aiCoverNote ?? coverNote(input), answers, missingRequired, complete: missingRequired.length === 0 && aiDraftKeys.every((k) => !answers.find((a) => a.key === k)?.required), aiDraftKeys, facts };
 }
 
 /** Template cover note using only profile facts (no invented claims). */

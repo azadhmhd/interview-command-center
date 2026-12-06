@@ -12,7 +12,7 @@ import { basename } from 'node:path';
 import type { Locator, Page } from 'playwright';
 
 export interface KitAnswer { key: string; label: string; required: boolean; type: string; answer: string; options?: string[]; sensitive?: boolean }
-export interface Kit { coverNote?: string; answers: KitAnswer[] }
+export interface Kit { coverNote?: string; answers: KitAnswer[]; facts?: Record<string, string> }
 export interface ApplyJob { id: string; title: string; company: string; applyUrl: string; atsType: string; kit: Kit }
 export type Mode = 'auto' | 'prefill';
 

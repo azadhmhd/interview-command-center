@@ -735,6 +735,8 @@ enum JobSourceType {
   ASHBY
   SMARTRECRUITERS
   WORKABLE
+  /// a company's own careers page (no ATS): job links on it are opened and parsed
+  CAREERS_PAGE
   ALERT_EMAIL
   MANUAL_URL
 }

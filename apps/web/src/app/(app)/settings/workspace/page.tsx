@@ -34,7 +34,7 @@ export default function WorkspaceSettings() {
     setS({
       statuses: settings.statuses.join('\n'), roundTypes: settings.roundTypes.map((t) => `${t.key} | ${t.label}`).join('\n'), timezone: settings.timezone,
       quietStart: String(settings.quietHours.start), quietEnd: String(settings.quietHours.end), dailyStudyHours: String(settings.dailyStudyHours),
-      milestoneDays: settings.milestoneDays.join(', '), followUpDays: String(settings.followUpDays), learningMode: settings.learningMode, fallbackToAgent: settings.fallbackToAgent, reviewAiOutput: settings.reviewAiOutput,
+      milestoneDays: settings.milestoneDays.join(', '), followUpDays: String(settings.followUpDays), maxTailoredCvs: String(settings.maxTailoredCvs ?? 100), learningMode: settings.learningMode, fallbackToAgent: settings.fallbackToAgent, reviewAiOutput: settings.reviewAiOutput,
     });
     setRouting(settings.routing);
   }, [settings]);
@@ -47,7 +47,7 @@ export default function WorkspaceSettings() {
       statuses: String(s.statuses).split('\n').map((x) => x.trim()).filter(Boolean),
       roundTypes: String(s.roundTypes).split('\n').map((l) => l.split('|').map((x) => x.trim())).filter(([k]) => k).map(([key, lbl]) => ({ key: key.toLowerCase().replace(/[^a-z0-9_]/g, '_'), label: lbl || key })),
       timezone: String(s.timezone), quietHours: { start: Number(s.quietStart), end: Number(s.quietEnd) }, dailyStudyHours: Number(s.dailyStudyHours),
-      milestoneDays: String(s.milestoneDays).split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 0), followUpDays: Number(s.followUpDays),
+      milestoneDays: String(s.milestoneDays).split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 0), followUpDays: Number(s.followUpDays), maxTailoredCvs: Number(s.maxTailoredCvs) || 100,
       learningMode: !!s.learningMode, fallbackToAgent: !!s.fallbackToAgent, reviewAiOutput: !!s.reviewAiOutput, routing: Object.fromEntries(Object.entries(routing).filter(([, v]) => v)),
     };
     if (await run('save', () => api('/workspaces/current/settings', { method: 'PUT', body }), 'Settings saved')) mutate();
@@ -69,6 +69,7 @@ export default function WorkspaceSettings() {
               <Field label="Daily study hours"><Input type="number" step={0.5} min={0.5} value={String(s.dailyStudyHours ?? '')} onChange={set('dailyStudyHours')} disabled={!owner} /></Field>
               <Field label="Milestone days before interview" hint="e.g. 3, 2, 1, 0"><Input value={String(s.milestoneDays ?? '')} onChange={set('milestoneDays')} disabled={!owner} /></Field>
               <Field label="Follow-up reminder after applying (days)"><Input type="number" min={1} value={String(s.followUpDays ?? '')} onChange={set('followUpDays')} disabled={!owner} /></Field>
+              <Field label="Tailored CVs to keep" hint="Oldest are deleted as new ones are made"><Input type="number" min={1} max={5000} value={String(s.maxTailoredCvs ?? '')} onChange={set('maxTailoredCvs')} disabled={!owner} /></Field>
             </div>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!s.learningMode} onChange={(e) => setS({ ...s, learningMode: e.target.checked })} disabled={!owner} />Learning mode — reveal model answers before attempting</label>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!s.fallbackToAgent} onChange={(e) => setS({ ...s, fallbackToAgent: e.target.checked })} disabled={!owner} />When the LLM is unavailable or keeps failing, hand tasks to a coding agent (manual handoff)</label>

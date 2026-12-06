@@ -12,6 +12,7 @@ export interface WorkspaceSettings {
   dailyStudyHours: number;
   milestoneDays: number[];
   followUpDays: number;
+  maxTailoredCvs: number;
   routing: Record<string, 'llm' | 'agent' | 'auto'>;
   fallbackToAgent: boolean;
   reviewAiOutput: boolean;

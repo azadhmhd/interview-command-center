@@ -31,7 +31,11 @@ test('prompt: kit answers, the CV path, the submit mode and the never-guess / ne
   expect(p).toContain('AUTO-SUBMIT');
   expect(p).toMatch(/CAPTCHA.*report BLOCKED/);
   expect(p).toMatch(/Never\s+create an account, sign up or enter a password/);
-  expect(p).toMatch(/REQUIRED field without a kit answer: do not guess/);
+  expect(p).toMatch(/Anything the facts do not settle: do not guess/);
+  const withFacts = buildPrompt({ ...job, kit: { ...job.kit, facts: { 'Current location': 'Dubai, UAE' } } }, 'auto');
+  expect(withFacts).toContain('CANDIDATE FACTS (true');
+  expect(withFacts).toContain('"Current location": "Dubai, UAE"');
+  expect(p).not.toContain('CANDIDATE FACTS (true'); // older kits without facts
   expect(p).not.toContain('Attach CV: Main CV'); // file answers are not text to type
   expect(buildPrompt(job, 'prefill')).toContain('do NOT click Submit');
   expect(buildPrompt(job, 'auto', undefined, 'dev-123')).toMatch(/call select_browser with deviceId "dev-123"\. Use only that browser/);

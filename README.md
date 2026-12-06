@@ -51,6 +51,10 @@ every interview into better preparation for the next one:
 - **Coding practice:** multi-stage problems in the style of AI-assisted coding interviews plus pattern sections, in
   Python or JavaScript. Tests run in your browser (never on the server), and an AI review scores correctness, approach,
   verification, code quality and communication. [Details](docs/CODING_PRACTICE.md)
+- **System design:** the 7-verb framework (Clarify, Size, Contract, Store, Sketch, Drill, Defend) with a 45-minute
+  rehearsal clock, eleven worked problems (URL shortener to payments, Google Docs, calendar and auctions), each with requirements, estimates, API,
+  data model, deep dives and a talk track, and an embedded draw.io whiteboard to draw your design end to end before
+  comparing it with a reference architecture. [Details](docs/SYSTEM_DESIGN.md)
 - **Practice & evaluation:** rubric scoring (correctness, completeness, depth, clarity). Model answers stay hidden until
   you attempt. Retry and compare with previous attempts.
 - **Auto Apply:** a separate section that finds jobs by your role and location through Google Jobs (SerpApi) and

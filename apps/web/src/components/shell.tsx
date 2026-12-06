@@ -1,6 +1,6 @@
 'use client';
 import {
-  BarChart3, Bot, Briefcase, CalendarClock, Code2, FileText, GraduationCap, LayoutDashboard, Library, LogOut, Menu, MessageSquarePlus, Mic, Radar, Repeat, Rocket, Satellite, Send, Settings, Share2, SlidersHorizontal, Sparkles, Target, User, Users, X,
+  BarChart3, Bot, Briefcase, CalendarClock, Code2, FileText, GraduationCap, LayoutDashboard, Library, LogOut, Menu, MessageSquarePlus, Mic, Network, Radar, Repeat, Rocket, Satellite, Send, Settings, Share2, SlidersHorizontal, Sparkles, Target, User, Users, X,
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -22,6 +22,7 @@ const NAV = [
     { href: '/courses', label: 'Preparation courses', icon: GraduationCap },
     { href: '/mock', label: 'Mock interviews', icon: Mic },
     { href: '/coding', label: 'Coding practice', icon: Code2 },
+    { href: '/system-design', label: 'System design', icon: Network },
     { href: '/questions', label: 'Question library', icon: Library },
     { href: '/revision', label: 'Revision queue', icon: Repeat },
   ] },

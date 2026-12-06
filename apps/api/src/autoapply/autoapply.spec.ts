@@ -1,9 +1,9 @@
 import { dedupeKey } from '../applications/applications';
-import { verifyEvidence } from './autoapply.service';
-import { buildKit, standingAnswersSchema } from './kit';
+import { CLOSED_TEXT, verifyEvidence } from './autoapply.service';
+import { basedIn, buildKit, salaryFor, standingAnswersSchema } from './kit';
 import { DEFAULT_PREFERENCES, scoreJob, selectResume, atsScore, ATS_MIN } from './matching';
-import { bestApplyOption, buildQueries, parsePostedAt, parseSalary, SEARCH, siteOf, SITES } from './search';
-import { ADAPTERS, canonicalUrl, classifyUrl, parseAlertEmail } from './sources';
+import { bestApplyOption, buildQueries, companySiteLinks, isEmployerHost, onBlockedSite, parsePostedAt, parseSalary, SEARCH, siteOf, SITES, skipReason } from './search';
+import { ADAPTERS, canonicalUrl, classifyUrl, fetchQuestions, jobLinks, locationIn, parseAlertEmail } from './sources';
 import { canMove, PRESETS } from './state';
 
 const realFetch = global.fetch;
@@ -69,6 +69,22 @@ describe('role search providers', () => {
     expect(bestApplyOption(opts, ['linkedin'])?.link).toContain('linkedin.com');
     expect(bestApplyOption(opts, ['bayt'])).toBeNull();
   });
+  it('drops blocked job boards and jobs past the age limit', () => {
+    const blocked = ['jobleads.com', 'https://www.Foo.io/jobs'];
+    expect(onBlockedSite('https://www.jobleads.com/ae/job/1', blocked)).toBe(true);
+    expect(onBlockedSite('https://apply.foo.io/x', blocked)).toBe(true);
+    expect(onBlockedSite('https://notjobleads.com/x', blocked)).toBe(false);
+    expect(onBlockedSite(undefined, blocked)).toBe(false);
+    const opts = [{ title: 'JobLeads', link: 'https://www.jobleads.com/job/1' }, { title: 'LinkedIn', link: 'https://www.linkedin.com/jobs/view/9' }];
+    expect(bestApplyOption(opts, SITES, 'Acme', blocked)?.link).toContain('linkedin.com');
+    expect(bestApplyOption(opts.slice(0, 1), SITES, 'Acme', blocked)).toBeNull();
+    const now = new Date('2026-11-01T00:00:00Z');
+    const prefs = { maxAgeDays: 10, blockedDomains: blocked };
+    expect(skipReason({ publishedAt: new Date('2026-07-01T00:00:00Z'), applyUrl: 'https://careers.acme.com/1' }, prefs, now)).toMatch(/older than your 10-day limit/);
+    expect(skipReason({ publishedAt: new Date('2026-10-25T00:00:00Z'), applyUrl: 'https://careers.acme.com/1' }, prefs, now)).toBeNull();
+    expect(skipReason({ applyUrl: 'https://careers.acme.com/1' }, prefs, now)).toBeNull(); // unknown date is kept
+    expect(skipReason({ canonicalUrl: 'https://jobleads.com/1' }, prefs, now)).toMatch(/blocked job board/);
+  });
   it('parses posted dates and salaries', () => {
     expect(parsePostedAt('3 days ago', now)?.toISOString()).toBe('2026-10-17T12:00:00.000Z');
     expect(parsePostedAt('30+ days ago', now)?.getTime()).toBe(now.getTime() - 30 * 864e5);
@@ -100,6 +116,83 @@ describe('role search providers', () => {
     mockFetch({ 'jooble.org/api/': { jobs: [{ id: 7, title: 'Python Engineer', company: 'Gamma', location: 'Dubai', snippet: '<b>Python</b> &amp; Django', source: 'gulftalent.com', link: 'https://jooble.org/desc/7', updated: '2026-10-18T00:00:00' }] } });
     const [j] = await SEARCH.JOOBLE({ apiKey: 'k' }, { q: 'Python Engineer', location: 'Dubai', country: 'ae' }, SITES);
     expect(j).toMatchObject({ title: 'Python Engineer', company: 'Gamma', site: 'gulftalent', description: 'Python & Django', atsType: 'other' });
+  });
+});
+
+describe('company careers pages', () => {
+  it('a web result counts only on the employer site', () => {
+    expect(isEmployerHost('www.laine.ai', 'Laine')).toBe(true);
+    expect(isEmployerHost('www.qarera.com', 'The Emirates Group')).toBe(false); // board reposting another company's job
+    expect(isEmployerHost('apply.workable.com', 'Deeplight')).toBe(true);
+  });
+  it('keeps only employer pages from a web search', () => {
+    const results = ['https://www.laine.ai/principal-software-engineer/', 'https://www.bayt.com/en/uae/jobs/x-1/', 'https://zerotaxjobs.com/jobs/a', 'https://www.talentmate.com/jobs/1',
+      'https://apply.workable.com/deeplight/j/D6F34F77A4/', 'https://careers.deliveryhero.com/job/1', 'https://www.jobleads.com/ae/job/2', 'https://acme.ae/careers/backend', 'ftp://x.io/a', 'not a url']
+      .map((link) => ({ link }));
+    expect(companySiteLinks(results, ['jobleads.com'])).toEqual(['https://www.laine.ai/principal-software-engineer/', 'https://apply.workable.com/deeplight/j/D6F34F77A4/', 'https://careers.deliveryhero.com/job/1', 'https://acme.ae/careers/backend']);
+  });
+  it('finds job links on the page and the location in the posting', () => {
+    const html = `<nav><a href="/product/">Platform overview</a><a href="/careers/">Careers</a><a href="/en-ae/careers/">UAE (English)</a></nav>
+      <a href="https://www.laine.ai/principal-software-engineer/"><h3>Senior/Principal Fullstack Software Engineer</h3></a>
+      <a href="/account-executive-ch/#top">Account Executive │ Switzerland</a>
+      <a href="https://jobs.lever.co/laine/abc-1">Data Analyst</a>
+      <a href="https://evil.example/job">Backend Engineer</a><a href="mailto:jobs@laine.ai">Email our recruiter</a>`;
+    expect(jobLinks(html, 'https://www.laine.ai/careers/')).toEqual([
+      'https://www.laine.ai/principal-software-engineer/', 'https://www.laine.ai/account-executive-ch/', 'https://jobs.lever.co/laine/abc-1',
+    ]);
+    expect(locationIn('Role Details\nLocation: Dubai.\nOpen to candidates worldwide')).toBe('Dubai');
+    expect(locationIn('Location: Geneva Job Type: Full Time Team: Commercial Team')).toBe('Geneva');
+    expect(locationIn('No place given')).toBeUndefined();
+  });
+});
+
+describe('Workable application forms', () => {
+  it('reads the form from the job shortcode and maps it into the kit', async () => {
+    expect(classifyUrl('https://apply.workable.com/deeplight/j/D6F34F77A4/?utm_source=google_jobs_apply')).toEqual({ atsType: 'workable', atsMeta: { board: 'deeplight', jobId: 'D6F34F77A4' } });
+    expect(classifyUrl('https://apply.workable.com/j/5AEE5505ED/apply')).toEqual({ atsType: 'workable', atsMeta: { jobId: '5AEE5505ED' } });
+    expect(classifyUrl('https://jobs.workable.com/view/fMit7/python-developer').atsMeta).toBeUndefined();
+    // shape as served for a real Marcura posting (trimmed)
+    mockFetch({ '/api/v1/jobs/FB56DFBC74/form': [
+      { name: 'Personal information', fields: [{ id: 'firstname', label: 'First name', required: true, type: 'text' }, { id: 'email', label: 'Email', required: true, type: 'email' }, { id: 'address', label: 'Address', required: true, type: 'text' }] },
+      { name: 'Profile', fields: [{ id: 'education', label: 'Education', required: false, type: 'group', fields: [] }, { id: 'headline', label: 'Headline', required: false, type: 'text' }, { id: 'resume', label: 'Resume', required: true, type: 'file' }] },
+      { name: 'Details', fields: [{ id: 'CA_38689', label: 'Availability/notice period', required: true, type: 'text' }, { id: 'QA_11528636', label: 'Do you have 5+ years of full-stack development experience?', required: true, type: 'boolean' }] },
+    ] });
+    const qs = (await fetchQuestions('workable', { jobId: 'FB56DFBC74' }))!;
+    expect(qs.map((q) => q.key)).toEqual(['firstname', 'email', 'address', 'headline', 'resume', 'CA_38689', 'QA_11528636']);
+    expect(qs.find((q) => q.key === 'resume')?.type).toBe('input_file');
+    expect(qs.find((q) => q.key === 'QA_11528636')).toMatchObject({ type: 'select', options: ['Yes', 'No'], required: true });
+    expect(await fetchQuestions('workable', { jobId: '../x' })).toBeNull();
+    const k = buildKit({
+      title: 'Backend Engineer', company: 'Marcura', sourceLabel: 'Marcura', questions: qs, account: { name: 'Sam Rivera', email: 'sam@example.test' },
+      profile: { fullName: 'Sam Rivera', headline: 'Backend Engineer', noticePeriodDays: 30 }, matchedSkills: [], resumeLabel: 'CV v1', allowAiFreeText: false,
+      standing: standingAnswersSchema.parse({ currentLocation: 'Dubai, UAE', custom: [{ match: 'full-stack development experience', answer: 'Yes' }] }),
+    });
+    const a = Object.fromEntries(k.answers.map((x) => [x.key, x.answer]));
+    expect(a).toMatchObject({ firstname: 'Sam', address: 'Dubai, UAE', headline: 'Backend Engineer', CA_38689: '30 days', QA_11528636: 'Yes' });
+    expect(k.complete).toBe(true);
+  });
+  it('answers "are you based in X" from your saved location, and hands the runner your facts', () => {
+    expect(basedIn('Are you currently based in the UAE?', 'Dubai, UAE')).toBe('Yes');
+    expect(basedIn('Are you located in Dubai?', 'Dubai, United Arab Emirates')).toBe('Yes');
+    expect(basedIn('Do you live in the U.A.E.?', 'Dubai, UAE')).toBe('Yes');
+    expect(basedIn('Are you currently based in Saudi Arabia?', 'Dubai, UAE')).toBeUndefined(); // left to you
+    expect(basedIn('Where are you based?', 'Dubai, UAE')).toBeUndefined();
+    const k = buildKit({
+      title: 'Engineer', company: 'Acme', sourceLabel: 'Google Jobs · LinkedIn', account: { name: 'Sam Rivera', email: 'sam@example.test' }, profile: { yearsExperience: 7 }, matchedSkills: [], allowAiFreeText: false,
+      questions: [{ key: 'q1', label: 'Are you currently based in the UAE?', required: true, type: 'select', options: ['Yes', 'No'] }],
+      standing: standingAnswersSchema.parse({ currentLocation: 'Dubai, UAE', requiresSponsorship: 'no' }),
+    });
+    expect(k.answers[0].answer).toBe('Yes');
+    expect(k.facts).toMatchObject({ 'Current location': 'Dubai, UAE', 'Total years of experience': '7', 'Needs visa sponsorship': 'no' });
+  });
+  it('answers salary in the period the form asks for', () => {
+    const m = 'AED 20000 per month';
+    expect(salaryFor(m, 'Annual gross salary expectations (in local currency)', 'number')).toBe('480000');
+    expect(salaryFor(m, 'Expected salary per year', 'input_text')).toBe('AED 480000 per year');
+    expect(salaryFor(m, 'Please confirm your salary expectation for this role, monthly in AED', 'input_text')).toBe(m);
+    expect(salaryFor(m, 'Salary expectations', 'input_text')).toBe(m); // period not asked: as saved
+    expect(salaryFor('AED 480K - 540K a year', 'Monthly salary expectation', 'input_text')).toBe('AED 40000 - 45000 per month');
+    expect(salaryFor('Negotiable', 'Annual salary', 'input_text')).toBe('Negotiable');
   });
 });
 
@@ -301,6 +394,11 @@ describe('state and evidence', () => {
     expect(canMove('SUBMITTED', 'APPROVED')).toBe(false);
     expect(canMove('DISCOVERED', 'SUBMITTED')).toBe(false);
     expect(canMove('REJECTED', 'APPROVED')).toBe(false);
+  });
+  it('recognises a closed posting in the runner notes', () => {
+    for (const t of ["Posting closed: the LinkedIn job page shows 'Not currently accepting applications'", "Workable page reads 'This job is not available anymore'", 'The position has been filled', 'This job has expired'])
+      expect(CLOSED_TEXT.test(t)).toBe(true);
+    for (const t of ['Required field "Notice period" has no kit answer', 'Indeed sign-in page', 'Posting is open (closes in 59 days)']) expect(CLOSED_TEXT.test(t)).toBe(false);
   });
   it('requires a real confirmation before counting a submission', () => {
     expect(verifyEvidence({ confirmationText: 'Thank you for applying! Your application has been received.' }).ok).toBe(true);

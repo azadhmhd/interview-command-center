@@ -36,6 +36,8 @@ export const workspaceSettingsSchema = z.object({
   reviewAiOutput: z.boolean().default(false),
   /** reveal model answers before an attempt (learning mode) */
   learningMode: z.boolean().default(false),
+  /** tailored CVs kept; publishing one more deletes the oldest (CVs a tracked application or an in-flight job uses are kept) */
+  maxTailoredCvs: z.number().int().min(1).max(5000).default(100),
 });
 
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;

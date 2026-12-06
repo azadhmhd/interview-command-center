@@ -37,11 +37,15 @@ export const preferencesSchema = z.object({
   salaryPeriod: z.enum(['year', 'month']).optional(),
   remoteOk: z.boolean().default(true),
   maxAgeDays: z.number().int().min(1).max(365).default(45),
+  /** job boards never applied through (paywalls, login walls): their links are dropped, leads that land there are skipped */
+  blockedDomains: z.array(z.string().max(100)).max(100).default(['jobleads.com']),
   // where the search providers look: role × search location queries, country, and which sites you accept
   searchLocations: z.array(z.string().max(100)).max(10).default([]),
   searchCountry: z.string().regex(/^[a-z]{2}$/).default('ae'),
   sites: z.array(z.enum(SITES)).default([...SITES]),
   maxSearchQueries: z.number().int().min(1).max(30).default(6),
+  /** extra Google web searches per scan for jobs posted only on company websites (0 = off); uses the same search budget */
+  companySiteQueries: z.number().int().min(0).max(10).default(2),
 });
 
 /** Example preset offered in the UI; users edit everything. */
@@ -50,7 +54,7 @@ export const PRESETS: Record<string, z.infer<typeof preferencesSchema>> = {
     titles: ['Senior Backend Engineer', 'Backend Engineer', 'Python Engineer', 'Python Backend Engineer', 'AI Engineer', 'LLM Engineer', 'Software Engineer', 'Full Stack Engineer'],
     locations: ['Dubai', 'Abu Dhabi', 'United Arab Emirates', 'UAE', 'Sharjah'],
     keywords: ['Python', 'Django', 'FastAPI', 'Go', 'PostgreSQL', 'Redis', 'RAG', 'LLM'],
-    excludeKeywords: [], languages: ['English'], minSalary: 18500, salaryCurrency: 'AED', salaryPeriod: 'month', remoteOk: true, maxAgeDays: 45,
-    searchLocations: ['Dubai', 'Abu Dhabi'], searchCountry: 'ae', sites: ['linkedin', 'indeed', 'bayt', 'gulftalent', 'naukrigulf', 'company', 'other'], maxSearchQueries: 6,
+    excludeKeywords: [], languages: ['English'], minSalary: 18500, salaryCurrency: 'AED', salaryPeriod: 'month', remoteOk: true, maxAgeDays: 45, blockedDomains: ['jobleads.com'],
+    searchLocations: ['Dubai', 'Abu Dhabi'], searchCountry: 'ae', sites: ['linkedin', 'indeed', 'bayt', 'gulftalent', 'naukrigulf', 'company', 'other'], maxSearchQueries: 6, companySiteQueries: 2,
   },
 };

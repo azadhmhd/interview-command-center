@@ -5,6 +5,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **System design** ([docs](docs/SYSTEM_DESIGN.md)): Prepare → System design. The 7-verb framework with a 45-minute
+  rehearsal clock, eleven worked problems with a talk track, and an embedded draw.io whiteboard (lanes and legend
+  template, full screen, autosave in the browser, PNG and .drawio export) plus a reference architecture per problem.
+
 ## [0.2.0] - 2026-10-25
 
 ### Added

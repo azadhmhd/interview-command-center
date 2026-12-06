@@ -179,7 +179,53 @@ export const ADAPTERS: Partial<Record<JobSourceType, (cfg: SourceConfig) => Prom
       };
     });
   },
+
+  /** A company's own careers page: links that read like job titles are opened and parsed (JSON-LD, else page text). */
+  async CAREERS_PAGE(cfg) {
+    const { html, url } = await fetchPage(cfg.board);
+    const out: NormalizedJob[] = [];
+    for (const link of jobLinks(html, url).slice(0, MAX_CAREER_LINKS)) {
+      try {
+        const j = await importFromUrl(link);
+        const company = cfg.company ?? j.company;
+        out.push({
+          ...j, company, title: withoutCompany(j.title, company),
+          location: j.location ?? locationIn(j.description),
+        });
+      } catch { /* one unreadable posting does not stop the rest */ }
+    }
+    return out;
+  },
 };
+
+// ponytail: fixed cap per scan (each link is one page fetch); raise it, or remember seen links, for very large career sites
+const MAX_CAREER_LINKS = 25;
+export const ROLE = /\b(engineer|developer|programmer|architect|scientist|analyst|designer|manager|director|head of|lead|specialist|executive|consultant|officer|administrator|associate|coordinator|representative|recruiter|intern|devops|sre)\b/i;
+
+/** "Senior Engineer - Laine" → "Senior Engineer" (page titles often end with the site name). */
+export const withoutCompany = (title: string, company: string) =>
+  title.replace(new RegExp(`\\s+[|–—-]\\s+${company.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i'), '');
+
+/** "Location: Dubai (Hybrid)" from a posting's text, cut before the next "Job Type:" / "Team:" style label. */
+export const locationIn = (text: string) =>
+  text.match(/\blocation\s*:\s*([^\n.;]{2,80})/i)?.[1].split(/\s+(?:job type|employment type|type|team|department|salary|experience)\s*:/i)[0].trim() || undefined;
+
+/** Pure: links on a careers page that look like job postings (the company's own site, or an ATS it links to). */
+export function jobLinks(html: string, pageUrl: string): string[] {
+  const page = new URL(pageUrl);
+  const site = page.hostname.replace(/^www\./, '');
+  const out = new Set<string>();
+  for (const m of html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const label = htmlToText(m[2]).replace(/\s+/g, ' ');
+    if (label.length < 6 || label.length > 140 || !ROLE.test(label)) continue;
+    let u: URL;
+    try { u = new URL(m[1], page); } catch { continue; }
+    if (!/^https?:$/.test(u.protocol) || u.pathname.replace(/\/$/, '') === page.pathname.replace(/\/$/, '')) continue;
+    const h = u.hostname.replace(/^www\./, '');
+    if (onDomain(h, site) || site.endsWith(`.${h}`) || ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters'].includes(classifyUrl(u.href).atsType)) out.add(u.href.replace(/#.*$/, ''));
+  }
+  return [...out];
+}
 
 /** Exact domain or a real subdomain of it ("evil-linkedin.com" and "linkedin.com.evil.io" do not count). */
 export const onDomain = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
@@ -197,7 +243,11 @@ export function classifyUrl(raw: string): { atsType: string; atsMeta?: Record<st
   if (h === 'jobs.lever.co' && p.length >= 2) return { atsType: 'lever', atsMeta: { board: p[0], jobId: p[1] } };
   if (h === 'jobs.ashbyhq.com' && p.length >= 2) return { atsType: 'ashby', atsMeta: { board: p[0], jobId: p[1] } };
   if (onDomain(h, 'smartrecruiters.com')) return { atsType: 'smartrecruiters' };
-  if (onDomain(h, 'workable.com')) return { atsType: 'workable' };
+  if (onDomain(h, 'workable.com')) {
+    // apply.workable.com/[account/]j/{shortcode}: the shortcode is all the public form API needs
+    const i = p.indexOf('j');
+    return { atsType: 'workable', atsMeta: h === 'apply.workable.com' && i >= 0 && p[i + 1] ? { ...(i > 0 && { board: p[0] }), jobId: p[i + 1] } : undefined };
+  }
   for (const [d, t] of [['linkedin.com', 'linkedin'], ['indeed.com', 'indeed'], ['bayt.com', 'bayt'], ['gulftalent.com', 'gulftalent'], ['naukrigulf.com', 'naukrigulf']] as const) {
     if (onDomain(h, d)) return { atsType: t };
   }
@@ -295,8 +345,19 @@ export interface AtsQuestion {
   sensitive?: boolean;
 }
 
-/** Application questions where the ATS publishes them (Greenhouse). Others fall back to the standard field set. */
+const WORKABLE_TYPE: Record<string, string> = { paragraph: 'textarea', file: 'input_file', boolean: 'select', number: 'number' };
+
+/** Application questions where the ATS publishes them (Greenhouse, Workable). Others fall back to the standard field set. */
 export async function fetchQuestions(atsType: string, meta?: Record<string, string> | null): Promise<AtsQuestion[] | null> {
+  if (atsType === 'workable' && meta?.jobId && /^[A-Za-z0-9]{4,20}$/.test(meta.jobId)) {
+    // the form the hosted apply page renders: sections of fields; education / experience groups are filled from the CV
+    const sections = await getJson<{ fields?: Obj[] }[]>(`https://apply.workable.com/api/v1/jobs/${meta.jobId}/form`);
+    return sections.flatMap((s) => s.fields ?? []).filter((f) => f.type !== 'group' && f.label).map((f) => {
+      // ponytail: choice options read as name/body/label strings; no multi-select form seen yet to confirm the shape
+      const options = f.type === 'boolean' ? ['Yes', 'No'] : ((f.choices ?? f.options ?? []) as unknown[]).map((o) => (typeof o === 'string' ? o : (o as Obj)?.name ?? (o as Obj)?.body ?? (o as Obj)?.label)).filter(Boolean);
+      return { key: String(f.id), label: String(f.label), required: !!f.required, type: WORKABLE_TYPE[f.type] ?? (options.length ? (f.multiple ? 'multi_select' : 'select') : 'input_text'), ...(options.length && { options }) };
+    });
+  }
   if (atsType !== 'greenhouse' || !meta?.board || !meta?.jobId) return null;
   const host = base({ board: meta.board, baseUrl: meta.apiBase }, 'https://boards-api.greenhouse.io');
   const j = await getJson<Obj>(`${host}/v1/boards/${slug(meta.board)}/jobs/${encodeURIComponent(meta.jobId)}?questions=true`);
